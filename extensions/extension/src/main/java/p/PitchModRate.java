@@ -186,7 +186,11 @@ public final class PitchModRate {
             if (group == null) return rows;
             PitchModMenu sheet = new PitchModMenu(null, null);
             b6q0 action = new b6q0(new u5q0(0x1f, false), new x5q0(false, sheet, sheet));
-            String title = String.format(java.util.Locale.US, "Song speed: %.2f\u00d7", global)
+            // Without libpmshim.so nothing can change the audio: say so instead of a value
+            // (happens when an installer keeps the original app's native libraries, e.g. a
+            // root "mount" install).
+            String title = !loaded ? "Song speed: inactive (native library missing, reinstall normally)"
+                    : String.format(java.util.Locale.US, "Song speed: %.2f\u00d7", global)
                     + (globalVox == 1 ? " \u00b7 no vocals" : globalVox == 2 ? " \u00b7 vocals only" : "");
             // defaults mask: no icon (2), no keyword (16), no description (64, 256, 512),
             // no extra (2048), always visible (4096), default badge (16384), no extras map (65536)

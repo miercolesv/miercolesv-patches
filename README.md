@@ -16,6 +16,9 @@ patched code and both native libraries are identical.
    With the Manager's own key, Spotify must be uninstalled once (log in again after).
 4. Patch the original Spotify 9.2.2.2593 APK (`apk/join.sh` in this repo, or APKMirror) and
    install.
+   Use the **Standard** install. A root **Mount** install keeps the native libraries of the
+   original app, so `libpmshim.so` is missing: the Settings row then reads "Song speed:
+   inactive" and logcat shows `libpmshim not loaded`.
 
 ## How it is built
 

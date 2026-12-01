@@ -32,8 +32,6 @@ configure<app.morphe.patches.gradle.SettingsExtension> {
     }
 }
 
-// Compile-only stubs of the obfuscated Spotify classes the extension calls.
-include(":stub")
 
 // Computer-side patching and verification (not part of the patches file).
 include(":runner")

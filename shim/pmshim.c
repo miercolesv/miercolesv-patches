@@ -71,22 +71,36 @@ static int is_song_speed(double s) {
 }
 
 // ---------------------------------------------------------------------------
-// Engine hooks (Spotify 9.2.2.2593 vtable slots). No objects are remembered or called
-// later: each request is translated on the spot, so destroyed objects are never touched.
+// Engine hooks: vtable slots of setPlaybackSpeed / setSpeedAutomation of the three time
+// stretchers. No objects are remembered or called later: each request is translated on the
+// spot, so destroyed objects are never touched.
+//
+// The slots differ per Spotify build. The Morphe patch finds them in liborbit (ElfHook.kt:
+// the Advanced stretcher's methods by their log strings, the other two by the same vtable
+// layout) and writes them into pm_hook_table below, found by its "PMHOOKS1" marker. Each
+// entry is (slot, expected target), offsets from liborbit's load base; 0 means no hook. The
+// built-in values are Spotify 9.2.2.2593's. A slot is only replaced if it holds the
+// expected target, so a wrong table disables the hook instead of hooking something else.
 
 typedef void (*set_speed_t)(void *self, double speed);
 typedef struct { char *b, *e, *c; } vec_t;
 typedef void (*set_auto_t)(void *self, const vec_t *v);
-typedef struct { uintptr_t slot, expect; void *orig; int automation; const char *name; } hook_t;
+typedef struct { void *orig; int automation; const char *name; } hook_t;
 static hook_t hooks[] = {
-    { 0x16dc220, 0xc78bec, 0, 0, "Advanced.setPlaybackSpeed" },
-    { 0x16dcac0, 0xc8ad50, 0, 0, "Chipmunk.setPlaybackSpeed" },
-    { 0x16dcc50, 0xc8be08, 0, 0, "TimeStretcher.setPlaybackSpeed" },
-    { 0x16dc210, 0xc78a78, 0, 1, "Advanced.setSpeedAutomation" },
-    { 0x16dcab0, 0xc8ad40, 0, 1, "Chipmunk.setSpeedAutomation" },
-    { 0x16dcc40, 0xc8bd94, 0, 1, "TimeStretcher.setSpeedAutomation" },
+    { 0, 0, "Advanced.setPlaybackSpeed" },
+    { 0, 0, "Chipmunk.setPlaybackSpeed" },
+    { 0, 0, "TimeStretcher.setPlaybackSpeed" },
+    { 0, 1, "Advanced.setSpeedAutomation" },
+    { 0, 1, "Chipmunk.setSpeedAutomation" },
+    { 0, 1, "TimeStretcher.setSpeedAutomation" },
 };
 #define NHOOK (int)(sizeof hooks / sizeof hooks[0])
+
+typedef struct { char magic[8]; uint64_t e[6][2]; } hook_table_t;
+__attribute__((used, aligned(8))) volatile hook_table_t pm_hook_table = { "PMHOOKS1", {
+    { 0x16dc220, 0xc78bec }, { 0x16dcac0, 0xc8ad50 }, { 0x16dcc50, 0xc8be08 },
+    { 0x16dc210, 0xc78a78 }, { 0x16dcab0, 0xc8ad40 }, { 0x16dcc40, 0xc8bd94 },
+} };
 static __thread int in_hook;
 
 static void wrap_speed(int h, void *self, double s) {
@@ -144,8 +158,10 @@ static void *const wrappers[NHOOK] = { (void *)ws0, (void *)ws1, (void *)ws2, (v
 static void install_hooks(uintptr_t base) {
     long pg = sysconf(_SC_PAGESIZE);
     for (int i = 0; i < NHOOK; i++) {
-        uintptr_t *slot = (uintptr_t *)(base + hooks[i].slot);
-        if (*slot != base + hooks[i].expect) { LOGI("hook %s: unexpected slot value, skipped", hooks[i].name); continue; }
+        uint64_t off = pm_hook_table.e[i][0], expect = pm_hook_table.e[i][1];
+        if (!off || !expect) { LOGI("hook %s: not found in this Spotify build, skipped", hooks[i].name); continue; }
+        uintptr_t *slot = (uintptr_t *)(base + off);
+        if (*slot != base + expect) { LOGI("hook %s: unexpected slot value, skipped", hooks[i].name); continue; }
         uintptr_t page = (uintptr_t)slot & ~(uintptr_t)(pg - 1);
         if (mprotect((void *)page, pg, PROT_READ | PROT_WRITE)) { LOGI("hook %s: mprotect failed", hooks[i].name); continue; }
         hooks[i].orig = (void *)*slot;

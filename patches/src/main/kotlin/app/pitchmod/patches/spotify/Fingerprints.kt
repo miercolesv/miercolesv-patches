@@ -35,3 +35,12 @@ internal object TrackMenuFingerprint : Fingerprint(
 internal object SettingsCatalogFingerprint : Fingerprint(
     strings = listOf("crossfade", "automix", "gapless"),
 )
+
+/** kotlin.Unit (renamed by R8): its toString() only returns "kotlin.Unit". */
+internal object KotlinUnitFingerprint : Fingerprint(
+    name = "toString",
+    returnType = "Ljava/lang/String;",
+    parameters = emptyList(),
+    strings = listOf("kotlin.Unit"),
+    custom = { method, _ -> (method.implementation?.instructions?.count() ?: 0) <= 2 },
+)

@@ -4,9 +4,11 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Log;
-import com.spotify.player.model.ContextTrack;
-import com.spotify.player.model.PlayerState;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Array;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +39,10 @@ import java.util.Map;
  * Vocals (v14): per song ("vox:<uri>") or for all songs ("voxall"): 0 normal, 1 remove
  * (instrumental), 2 only vocals. Native center cut; its stage runs while any song or the
  * all-songs setting uses it (it adds ~43 ms latency, so it is not switched per track).
+ *
+ * Update resistance: no compile-time references to Spotify's obfuscated classes. PlayerState
+ * and ContextTrack (kept names) are read by reflection; callbacks and settings rows use the
+ * names the patch found in this build (PitchModNames).
  */
 public final class PitchModRate {
     private static final String PREVIEW_PREFIX = "spotify:speed-control";
@@ -83,27 +89,25 @@ public final class PitchModRate {
     }
 
     /** Called at the end of the AutoValue_PlayerState constructor. */
-    public static synchronized void onState(Object o) {
-        if (!loaded || !(o instanceof PlayerState)) return;
+    public static synchronized void onState(Object s) {
+        if (!loaded || s == null) return;
         if (prefs == null && !triedEarly) { triedEarly = true; loadEarly(); }
         try {
-            PlayerState s = (PlayerState) o;
-            q1t0 tr = s.track();
-            ContextTrack track = tr != null && tr.c() ? (ContextTrack) tr.b() : null;
+            Object track = unwrap(call(s, "track"));
             register(track);
-            registerAll(s.nextTracks(), 3);
-            registerAll(s.prevTracks(), 2);
-            String ctx = s.contextUri();
-            Map<?, ?> m = track != null ? track.metadata() : null;
-            boolean playing = s.isPlaying() && !s.isPaused() && track != null;
+            registerAll(call(s, "nextTracks"), 3);
+            registerAll(call(s, "prevTracks"), 2);
+            String ctx = (String) call(s, "contextUri");
+            Map<?, ?> m = metadata(track);
+            boolean playing = (Boolean) call(s, "isPlaying") && !(Boolean) call(s, "isPaused") && track != null;
             boolean hasPitch = m != null && m.get("item.pitch") != null;
             logState(ctx, playing, m);
             if (!playing) return;
-            long ts = s.timestamp();
+            long ts = (Long) call(s, "timestamp");
             if (ts < lastTimestamp) return;         // stale copy of an older state
             lastTimestamp = ts;
             if (ctx != null && ctx.startsWith(PREVIEW_PREFIX)) { previewActive = true; apply(previewSpeed); return; }
-            curUri = track.uri();
+            curUri = (String) call(track, "uri");
             curMeta = m;
             if (previewActive) {
                 boolean early = System.nanoTime() - previewAt < GUARD_NS;
@@ -118,6 +122,54 @@ public final class PitchModRate {
         } catch (Throwable t) {
             Log.w("PitchMod", "onState failed", t);
         }
+    }
+
+    // ---- PlayerState / ContextTrack by reflection -----------------------------------
+
+    private static final HashMap<String, Method> methods = new HashMap<String, Method>();
+    private static Method optionalValue;
+
+    /** Public no-argument method [name] of o (PlayerState and ContextTrack keep their names). */
+    private static Object call(Object o, String name) throws Exception {
+        String key = o.getClass().getName() + "." + name;
+        Method m = methods.get(key);
+        if (m == null) {
+            m = o.getClass().getMethod(name);
+            m.setAccessible(true);
+            methods.put(key, m);
+        }
+        return m.invoke(o);
+    }
+
+    private static boolean isTrack(Object o) {
+        return o != null && o.getClass().getName().contains("ContextTrack");
+    }
+
+    /**
+     * The ContextTrack inside track()'s optional (an obfuscated Guava-style Optional): its
+     * no-argument method returning Object that yields a ContextTrack; null when absent.
+     */
+    private static Object unwrap(Object opt) {
+        if (opt == null || isTrack(opt)) return opt;
+        try {
+            if (optionalValue != null && optionalValue.getDeclaringClass().isInstance(opt)) return optionalValue.invoke(opt);
+        } catch (Throwable absent) {
+            return null;
+        }
+        for (Method m : opt.getClass().getMethods()) {
+            if (m.getParameterTypes().length != 0 || m.getReturnType() != Object.class || m.getDeclaringClass() == Object.class) continue;
+            try {
+                m.setAccessible(true);
+                Object v = m.invoke(opt);
+                if (isTrack(v)) { optionalValue = m; return v; }
+            } catch (Throwable ignored) { }
+        }
+        return null;
+    }
+
+    private static Map<?, ?> metadata(Object track) {
+        try { return track == null ? null : (Map<?, ?>) call(track, "metadata"); }
+        catch (Throwable t) { return null; }
     }
 
     /** Speed of a track: own speed, playlist speed, global speed (songs only), 1.0. */
@@ -145,9 +197,17 @@ public final class PitchModRate {
         return activity != null ? activity.get() : null;
     }
 
-    /** Click handler for the track menu item, or null to leave the item out (not a song). */
-    public static gf50 menuFor(String link, String name) {
-        return loaded && isSong(link) ? new PitchModMenu(link, name) : null;
+    /**
+     * Click handler for the track menu item (implements the menu's callback interface, found
+     * by the patch), or null to leave the item out (not a song, or interface unknown).
+     */
+    public static Object menuFor(String link, String name) {
+        Class<?> fn = PitchModNames.cls("menuFn");
+        if (!loaded || !isSong(link) || fn == null) return null;
+        final PitchModMenu sheet = new PitchModMenu(link, name);
+        return PitchModNames.callback(new PitchModNames.Call() {
+            public Object call(Object[] args) { sheet.open(); return PitchModNames.unit(); }
+        }, fn);
     }
 
     static synchronized float speedForLink(String link) {
@@ -175,41 +235,66 @@ public final class PitchModRate {
 
     /**
      * Called with the Playback section's rows (gapless, automix, crossfade) just before the
-     * section is built; returns them plus a "Song speed" row. The row is Spotify's own
-     * settings row (vne1) with the action component the Equalizer row uses (b6q0 + x5q0):
-     * no URI to open, the click opens the speed sheet for the global speed.
+     * section is built; returns them plus a "Song speed" row. The
+     * rows are Spotify's own row type with the action component the Equalizer row uses: no
+     * URI to open, the click runs our action. Types come from the patch (PitchModNames,
+     * found from the Equalizer row); if they do not have the expected shape, no rows are added.
      */
-    public static qq91[] settingsRows(qq91[] rows) {
+    public static Object[] settingsRows(Object[] rows) {
         try {
-            zjg group = null;
-            for (qq91 r : rows) if (r instanceof fsp) group = ((fsp) r).d;
-            if (group == null) return rows;
-            PitchModMenu sheet = new PitchModMenu(null, null);
-            b6q0 action = new b6q0(new u5q0(0x1f, false), new x5q0(false, sheet, sheet));
-            // Without libpmshim.so nothing can change the audio: say so instead of a value
-            // (happens when an installer keeps the original app's native libraries, e.g. a
-            // root "mount" install).
+            Constructor<?> rowC = PitchModNames.ctor("row");
+            Constructor<?> actionC = PitchModNames.ctor("rowAction");
+            Constructor<?> analyticsC = PitchModNames.ctor("rowAnalytics");
+            Constructor<?> callbacksC = PitchModNames.ctor("rowCallbacks");
+            if (rowC == null || actionC == null || analyticsC == null || callbacksC == null) {
+                Log.w("PitchMod", "settings rows: types not found in this build", null);
+                return rows;
+            }
+            Class<?>[] p = rowC.getParameterTypes();
+            Class<?>[] c = callbacksC.getParameterTypes();
+            Class<?>[] a = analyticsC.getParameterTypes();
+            boolean shape = p.length == 13 && p[0] == String.class && p[1] == Integer.class && p[2] == String.class
+                    && p[3] == Integer.class && p[5] == Integer.class && p[11] == Map.class && p[12] == int.class
+                    && p[10].isAssignableFrom(actionC.getDeclaringClass())
+                    && c.length == 3 && c[0] == boolean.class && a.length == 2 && a[0] == int.class && a[1] == boolean.class;
+            if (!shape) { Log.w("PitchMod", "settings rows: unexpected row type " + rowC, null); return rows; }
+            Object group = null;
+            for (Object r : rows) if (group == null) group = fieldOfType(r, p[8]);
+            if (group == null) { Log.w("PitchMod", "settings rows: no group", null); return rows; }
+
             String title = !loaded ? "Song speed: inactive (native library missing, reinstall normally)"
                     : String.format(java.util.Locale.US, "Song speed: %.2f\u00d7", global)
                     + (globalVox == 1 ? " \u00b7 no vocals" : globalVox == 2 ? " \u00b7 vocals only" : "");
+            final PitchModMenu sheet = new PitchModMenu(null, null);
             // defaults mask: no icon (2), no keyword (16), no description (64, 256, 512),
             // no extra (2048), always visible (4096), default badge (16384), no extras map (65536)
             int mask = 2 | 16 | 64 | 256 | 512 | 2048 | 4096 | 16384 | 65536;
-            vne1 row = new vne1("pitchmodSongSpeed", null, title, null, null, null, null, null,
-                    group, null, action, null, mask);
-            // Temporary: stem separation benchmark (StemBench), same action row type.
-            StemBench bench = new StemBench();
-            vne1 benchRow = new vne1("pitchmodStemBench", null, "Stem separation test", null, null, null, null,
-                    null, group, null, new b6q0(new u5q0(0x1f, false), new x5q0(false, bench, bench)), null, mask);
-            qq91[] out = java.util.Arrays.copyOf(rows, rows.length + 2);
-            out[rows.length] = row;
-            out[rows.length + 1] = benchRow;
+            Object speedRow = rowC.newInstance("pitchmodSongSpeed", null, title, null, null, null, null, null,
+                    group, null, action(actionC, analyticsC, callbacksC, new Runnable() { public void run() { sheet.open(); } }), null, mask);
+            Object[] out = (Object[]) Array.newInstance(rows.getClass().getComponentType(), rows.length + 1);
+            System.arraycopy(rows, 0, out, 0, rows.length);
+            out[rows.length] = speedRow;
             Log.d("PitchMod", "settings row added (" + title + ")");
             return out;
         } catch (Throwable t) {
             Log.w("PitchMod", "settings row failed", t);
             return rows;
         }
+    }
+
+    /** Settings action component: callbacks object answers "URI to open" with null, clicks run [r]. */
+    private static Object action(Constructor<?> actionC, Constructor<?> analyticsC, Constructor<?> callbacksC,
+                                 final Runnable r) throws Exception {
+        Class<?>[] c = callbacksC.getParameterTypes();
+        Object callbacks = PitchModNames.callback(new PitchModNames.Call() {
+            public Object call(Object[] args) {
+                if (args.length <= 1) return null;          // URI to open: none
+                r.run();                                     // click (row, id, view, continuation)
+                return PitchModNames.unit();
+            }
+        }, c[1] == c[2] ? new Class<?>[]{c[1]} : new Class<?>[]{c[1], c[2]});
+        Object analytics = analyticsC.newInstance(0x1f, false);
+        return actionC.newInstance(analytics, callbacksC.newInstance(false, callbacks, callbacks));
     }
 
     /** Saves speed and vocals. A song's vocals are stored only when they differ from all songs'. */
@@ -312,6 +397,17 @@ public final class PitchModRate {
         } catch (Throwable t) { /* onActivity loads them later */ }
     }
 
+    /** First non-null field of [o] (or its superclasses) whose type is [type]. */
+    private static Object fieldOfType(Object o, Class<?> type) {
+        for (Class<?> k = o.getClass(); k != null && k != Object.class; k = k.getSuperclass()) {
+            for (Field f : k.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers()) || !type.isAssignableFrom(f.getType())) continue;
+                try { f.setAccessible(true); Object v = f.get(o); if (v != null) return v; } catch (Throwable ignored) { }
+            }
+        }
+        return null;
+    }
+
     /** One line per distinct state, so a preview can be traced in logcat. */
     private static void logState(String ctx, boolean playing, Map<?, ?> m) {
         String line = "state ctx=" + ctx + " playing=" + playing + " preview=" + previewActive
@@ -322,17 +418,15 @@ public final class PitchModRate {
         Log.d("PitchMod", line);
     }
 
-    private static void registerAll(List<?> tracks, int max) {
-        if (tracks == null) return;
-        for (int i = 0; i < tracks.size() && i < max; i++) {
-            Object t = tracks.get(i);
-            if (t instanceof ContextTrack) register((ContextTrack) t);
-        }
+    private static void registerAll(Object list, int max) {
+        if (!(list instanceof List)) return;
+        List<?> tracks = (List<?>) list;
+        for (int i = 0; i < tracks.size() && i < max; i++) register(tracks.get(i));
     }
 
-    private static void register(ContextTrack t) {
-        if (t == null) return;
-        Map<?, ?> m = t.metadata();
+    private static void register(Object t) {
+        if (!isTrack(t)) return;
+        Map<?, ?> m = metadata(t);
         Object s = m != null ? m.get("item.speed") : null;
         if (s != null) addSongSpeed(Float.parseFloat(s.toString()));
     }

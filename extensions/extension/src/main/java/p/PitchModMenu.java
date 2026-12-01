@@ -21,16 +21,12 @@ import android.widget.TextView;
  * The speed sheet, styled like Spotify's own bottom sheets (Spotify Mix font, #282828
  * sheet, green pill buttons, chips), and the two entry points that open it:
  *
- *  - song menu: "Change song speed" on any song (gf50 click handler, link = song URI).
+ *  - song menu: "Change song speed" on any song (link = song URI).
  *    Chips pick "This song" (per-song speed) or "All songs" (global speed).
- *  - Settings > Playback: "Song speed" row (link == null). Spotify's settings action row
- *    (x5q0) calls invoke(continuation) for a URI to open, then J(...) as click action:
- *    no URI, the click opens the sheet for the global speed.
- *
- * One class on purpose: the build copies only PitchModRate.smali and PitchModMenu.smali,
- * so no lambdas, inner or anonymous classes.
+ *  - Settings > Playback: "Song speed" row (link == null): the global speed.
+ * Both call open() from callback proxies made by PitchModRate (PitchModNames.callback).
  */
-public final class PitchModMenu implements gf50, yf50, Runnable, SeekBar.OnSeekBarChangeListener,
+public final class PitchModMenu implements Runnable, SeekBar.OnSeekBarChangeListener,
         View.OnClickListener, DialogInterface.OnDismissListener {
     private static final float MIN = 0.5f, MAX = 2.0f;
     private static final int STEPS = Math.round((MAX - MIN) * 100);   // 0.01 per step
@@ -56,22 +52,9 @@ public final class PitchModMenu implements gf50, yf50, Runnable, SeekBar.OnSeekB
         this.name = name;
     }
 
-    // ---- entry points ----------------------------------------------------------------
+    // ---- entry point ------------------------------------------------------------------
 
-    /** Song menu: click (arg una0). Settings row: URI to open (arg continuation): none. */
-    public Object invoke(Object o) {
-        if (link == null) return null;
-        open();
-        return ntk1.a;
-    }
-
-    /** Settings row click (em91, row id, una0, continuation). */
-    public Object J(Object a, Object b, Object c, Object d) {
-        open();
-        return ntk1.a;
-    }
-
-    private void open() {
+    void open() {
         Activity a = PitchModRate.activity();
         if (a == null || a.isFinishing()) { Log.w("PitchMod", "speed sheet: no activity", null); return; }
         act = a;

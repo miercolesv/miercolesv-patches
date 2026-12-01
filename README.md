@@ -21,12 +21,12 @@ Or add `https://github.com/miercolesv/miercolesv-patches` as a patches source in
 ### Spotify: Vinyl speed and vocals
 
 Song speed changes pitch like a turntable; per-song and all-songs speeds from every song's
-menu and Settings > Playback; Vocals: remove or only vocals. Spotify 9.2.2.2593, arm64.
+menu and Settings > Playback; Vocals: remove or only vocals. Tested on Spotify 9.2.2.2593,
+arm64; other versions are experimental: the patch finds what it needs in each build, and a
+part it cannot find stays off (the patch log says which).
 
 - Use the **Standard** install. A root mount install keeps the original native libraries
   and the patch stays inactive ("Song speed: inactive" in Settings).
-- "Stem separation test" in Settings > Playback times any `.onnx` model placed in
-  `Android/data/com.spotify.music/files/pitchmod/` (real-time factor; live needs < 0.6).
 
 ## Building
 
@@ -50,6 +50,7 @@ ANDROID_HOME=<sdk with platforms;android-36> ./gradlew -PmorphePluginSource=/tmp
 ```
 
 `shim/` is the native library of the Spotify patch (`shim/build.sh`, Android NDK).
+`tools/` has the Python prototypes of the native hook search (pyelftools).
 `runner/` patches and signs an APK on a computer:
 
 ```

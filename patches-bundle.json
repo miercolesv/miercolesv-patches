@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-01T22:47:26",
-  "description": "## [1.1.0](https://github.com/miercolesv/miercolesv-patches/compare/v1.0.0...v1.1.0) (2026-12-01)\n\n### New features\n\n* find Spotify code and native hooks per build, remove stem separation test ([6269f47](https://github.com/miercolesv/miercolesv-patches/commit/6269f4767e15f6a448fa15da7acfefce7a380208))",
-  "download_url": "https://github.com/miercolesv/miercolesv-patches/releases/download/v1.1.0/patches-1.1.0.mpp",
+  "created_at": "2026-12-01T22:59:26",
+  "description": "## [1.1.1](https://github.com/miercolesv/miercolesv-patches/compare/v1.1.0...v1.1.1) (2026-12-01)\n\n### Bug fixes\n\n* find the song menu item when Spotify builds it in a separate factory (9.2.4) ([d17d0c2](https://github.com/miercolesv/miercolesv-patches/commit/d17d0c2c7ddc609183676842ab76cc58aa26c90f))",
+  "download_url": "https://github.com/miercolesv/miercolesv-patches/releases/download/v1.1.1/patches-1.1.1.mpp",
   "signature_download_url": "",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "public_key": "MVZps67OTsmgj9XyjqbdQITmwFxwJPUfbe9/ufTk+Tg="
 }

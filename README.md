@@ -21,8 +21,8 @@ Or add `https://github.com/miercolesv/miercolesv-patches` as a patches source in
 ### Spotify: Vinyl speed and vocals
 
 Song speed changes pitch like a turntable; per-song and all-songs speeds from every song's
-menu and Settings > Playback; Vocals: remove or only vocals. Tested on Spotify 9.2.2.2593,
-arm64; other versions are experimental: the patch finds what it needs in each build, and a
+menu and Settings > Playback; Vocals: remove or only vocals. Tested on Spotify 9.2.2.2593 and
+9.2.4.2659, arm64; other versions are experimental: the patch finds what it needs in each build, and a
 part it cannot find stays off (the patch log says which).
 
 - Use the **Standard** install. A root mount install keeps the original native libraries

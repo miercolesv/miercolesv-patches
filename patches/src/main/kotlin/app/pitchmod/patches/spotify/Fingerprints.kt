@@ -23,12 +23,9 @@ internal object ZephyrConfigModelsFingerprint : Fingerprint(
     strings = listOf("android-zephyr", "enabled", "track_context_menu_enabled"),
 )
 
-/** Track context menu builder (third parameter: the track). */
-internal object TrackMenuFingerprint : Fingerprint(
+/** Builds the "Change song speed" item: the track menu itself (9.2.2) or a factory it calls (9.2.4). */
+internal object SpeedItemFingerprint : Fingerprint(
     strings = listOf("track_playback_speed_control"),
-    custom = { method, _ ->
-        method.parameterTypes.getOrNull(2) == "Lspotify/collection/esperanto/proto/CollectionTrack;"
-    },
 )
 
 /** Catalog of all Settings rows; the Playback section ends with gapless, automix, crossfade. */

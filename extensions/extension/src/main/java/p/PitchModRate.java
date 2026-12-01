@@ -197,17 +197,41 @@ public final class PitchModRate {
         return activity != null ? activity.get() : null;
     }
 
+    private static final ThreadLocal<Object> pendingMenu = new ThreadLocal<Object>();
+
     /**
-     * Click handler for the track menu item (implements the menu's callback interface, found
-     * by the patch), or null to leave the item out (not a song, or interface unknown).
+     * Click callback of the song menu item for a track's TrackMetadata, or null to leave the
+     * item out (not a song). Also kept for pendingMenu(): where Spotify builds the item in a
+     * separate factory, the factory takes it from there.
      */
-    public static Object menuFor(String link, String name) {
+    public static Object menuFor(Object meta) {
         Class<?> fn = PitchModNames.cls("menuFn");
-        if (!loaded || !isSong(link) || fn == null) return null;
-        final PitchModMenu sheet = new PitchModMenu(link, name);
-        return PitchModNames.callback(new PitchModNames.Call() {
+        String link = protoString(meta, "getLink", "link_");
+        if (!loaded || !isSong(link) || fn == null) { pendingMenu.remove(); return null; }
+        final PitchModMenu sheet = new PitchModMenu(link, protoString(meta, "getName", "name_"));
+        Object cb = PitchModNames.callback(new PitchModNames.Call() {
             public Object call(Object[] args) { sheet.open(); return PitchModNames.unit(); }
         }, fn);
+        pendingMenu.set(cb);
+        return cb;
+    }
+
+    /** The callback menuFor() just made on this thread, or null (then the item keeps Spotify's). */
+    public static Object pendingMenu() {
+        Object cb = pendingMenu.get();
+        pendingMenu.remove();
+        return cb;
+    }
+
+    /** A string field of a protobuf message: its getter, else the field itself. */
+    private static String protoString(Object msg, String getter, String field) {
+        if (msg == null) return null;
+        try { return (String) msg.getClass().getMethod(getter).invoke(msg); } catch (Throwable ignored) { }
+        for (Class<?> k = msg.getClass(); k != null; k = k.getSuperclass()) {
+            try { Field f = k.getDeclaredField(field); f.setAccessible(true); return (String) f.get(msg); }
+            catch (Throwable ignored) { }
+        }
+        return null;
     }
 
     static synchronized float speedForLink(String link) {

@@ -5,12 +5,14 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.instructions
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
+import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.patch.classDefByOrNull
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.patch.resourceFile
 import app.morphe.patcher.util.returnEarly
+import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.smali.ExternalLabel
 import app.morphe.patcher.extensions.InstructionExtensions.removeInstruction
 import com.android.tools.smali.dexlib2.AccessFlags
@@ -159,113 +161,210 @@ internal val zephyrFlagsPatch = patch {
 
 // region song menu: "Change song speed" on every song, opening the extension's speed sheet
 
+private const val TRACK = "Lspotify/collection/esperanto/proto/CollectionTrack;"
+private const val TRACK_META = "Lcom/spotify/cosmos/util/proto/TrackMetadata;"
+
+private fun Instruction.isAdd() = opcode == Opcode.INVOKE_VIRTUAL && methodRef()?.let {
+    it.name == "add" && it.parameterTypes == listOf("Ljava/lang/Object;")
+} == true
+
+private fun Instruction.isInit() = (opcode == Opcode.INVOKE_DIRECT || opcode == Opcode.INVOKE_DIRECT_RANGE) &&
+    methodRef()?.name == "<init>"
+
+private fun Instruction.isNewInstance(reg: Int, type: String? = null) = opcode == Opcode.NEW_INSTANCE &&
+    (this as OneRegisterInstruction).registerA == reg && (type == null || typeRef() == type)
+
+private fun width(type: CharSequence) = if (type.toString() == "J" || type.toString() == "D") 2 else 1
+
+/** The item's click callback: an interface-typed constructor argument built in place by new-instance T + T.<init>. */
+private class Callback(val newT: Int, val tInit: Int, val type: String)
+
+private fun findCallback(insns: List<Instruction>, s: Int): Callback {
+    val itemInit = (s until insns.size).firstOrNull { insns[it].isInit() } ?: skip("item constructor not found")
+    val itemType = insns[itemInit].methodRef()!!.definingClass
+    val a = (itemInit downTo 0).firstOrNull { insns[it].isNewInstance(insns[itemInit].regList()[0], itemType) }
+        ?: skip("item new-instance not found")
+    for (h in itemInit - 1 downTo a + 1) {
+        if (!insns[h].isInit()) continue
+        val params = insns[h].methodRef()!!.parameterTypes
+        val regs = insns[h].regList()
+        var at = 1
+        val found = params.mapIndexedNotNull { k, type ->
+            val reg = regs.getOrNull(at).also { at += width(params[k]) } ?: return@mapIndexedNotNull null
+            val def = classDefByOrNull(type.toString()) ?: return@mapIndexedNotNull null
+            if (def.accessFlags and AccessFlags.INTERFACE.value == 0) return@mapIndexedNotNull null
+            val w = (h - 1 downTo a + 1).firstOrNull { reg in insns[it].regs().writes } ?: return@mapIndexedNotNull null
+            if (!insns[w].isNewInstance(reg)) return@mapIndexedNotNull null
+            val t = insns[w].typeRef()
+            val ti = (w + 1 until h).firstOrNull {
+                insns[it].isInit() && insns[it].methodRef()!!.definingClass == t && insns[it].regList()[0] == reg
+            } ?: return@mapIndexedNotNull null
+            Callback(w, ti, type.toString())
+        }.lastOrNull()
+        if (found != null) return found
+    }
+    skip("click callback not found")
+}
+
+/** The stock item's block in the track menu: from after the previous item's list.add to after its own. */
+private class Block(val start: Int, val end: Int)
+
+private fun blockAround(insns: List<Instruction>, at: Int): Block {
+    val start = ((at downTo 0).firstOrNull { insns[it].isAdd() } ?: skip("previous item not found")) + 1
+    val end = ((at until insns.size).firstOrNull { insns[it].isAdd() } ?: skip("list.add not found")) + 1
+    return Block(start, end)
+}
+
+/** Register of the track menu's CollectionTrack parameter (third). */
+private fun trackParam(m: MutableMethod): String {
+    if (m.parameterTypes.getOrNull(2)?.toString() != TRACK) skip("track menu has no CollectionTrack")
+    val metaGetter = classDefByOrNull(TRACK)?.methods?.firstOrNull {
+        it.parameterTypes.isEmpty() && it.returnType == TRACK_META && it.accessFlags and AccessFlags.STATIC.value == 0
+    } ?: skip("CollectionTrack metadata getter not found")
+    val p = (if (m.accessFlags and AccessFlags.STATIC.value != 0) 0 else 1) + m.parameterTypes.take(2).sumOf { width(it) }
+    return "invoke-virtual/range {p$p .. p$p}, $TRACK->${metaGetter.name}()$TRACK_META"
+}
+
 /**
- * The stock item is one block between the previous item's list.add and its own: a gate
- * (editable playlist with a speed set) and then the item's construction, whose click callback
- * is a lambda object passed last to the item's action holder. The gate's first instruction
- * becomes a jump to the construction, and the lambda becomes the extension's callback.
- * Everything else, title, icon and item type, stays Spotify's own code.
+ * Registers the new code may use: set by the gate (so free when it is skipped), below 16,
+ * preferring ones no later code reads.
+ */
+private fun gateTemps(insns: List<Instruction>, block: Block, a: Int, ignore: Set<Int>): List<Int> {
+    val gateWrites = (block.start until a).flatMap { insns[it].regs().writes }.toSet()
+    fun deadAfter(r: Int) = !readBeforeWrite(insns, block.end, insns.size, r, emptySet(), stopAtBranch = true)
+    return gateWrites.filter { it < 16 }.sortedByDescending { deadAfter(it) }
+}
+
+/**
+ * The stock item is shown only on editable playlists with a speed set (the gate). The gate's
+ * first instruction becomes: get the extension's callback for this track (null: no item, not
+ * a song) and jump past the gate to the item's code. Title, icon and item type stay Spotify's.
+ *
+ * Inline (9.2.2): the item is built in the track menu itself; its callback is replaced there.
+ * Outlined (9.2.4): the track menu calls a small factory; the factory takes the callback the
+ * extension has pending (stock lambda otherwise) and the gate-computed arguments become null.
  */
 internal val songMenuPatch = patch {
     execute {
         failSafe("Song menu item") {
-            val method = TrackMenuFingerprint.methodOrNull ?: skip("track menu not found")
-            val insns = method.instructions
-            val s = insns.indexOfFirst { it.string() == "track_playback_speed_control" }
-            fun isAdd(i: Int) = insns[i].opcode == Opcode.INVOKE_VIRTUAL && insns[i].methodRef()?.let {
-                it.name == "add" && it.parameterTypes == listOf("Ljava/lang/Object;")
-            } == true
-            val start = ((s downTo 0).firstOrNull { isAdd(it) } ?: skip("previous item not found")) + 1
-            val end = ((s until insns.size).firstOrNull { isAdd(it) } ?: skip("list.add not found")) + 1
-            fun isInit(i: Int) = insns[i].opcode.let { it == Opcode.INVOKE_DIRECT || it == Opcode.INVOKE_DIRECT_RANGE } &&
-                insns[i].methodRef()?.name == "<init>"
-            fun newInstanceOf(i: Int, type: String?, reg: Int) = insns[i].opcode == Opcode.NEW_INSTANCE &&
-                (insns[i] as OneRegisterInstruction).registerA == reg && (type == null || insns[i].typeRef() == type)
-
-            // The item: its constructor and new-instance.
-            val itemInit = (s until end).firstOrNull { isInit(it) } ?: skip("item constructor not found")
-            val itemType = insns[itemInit].methodRef()!!.definingClass
-            val a = (itemInit downTo start).firstOrNull { newInstanceOf(it, itemType, insns[itemInit].regList()[0]) }
-                ?: skip("item new-instance not found")
-            if (a == start) skip("no gate before the item")
-
-            // The click callback: last argument of a constructor whose last parameter is an
-            // interface, built right there with new-instance T + T.<init>.
-            class Callback(val holder: Int, val newT: Int, val tInit: Int, val type: String)
-            val cb = (itemInit - 1 downTo a + 1).filter { isInit(it) }.firstNotNullOfOrNull { h ->
-                val ref = insns[h].methodRef()!!
-                val fn = ref.parameterTypes.lastOrNull()?.toString() ?: return@firstNotNullOfOrNull null
-                val def = classDefByOrNull(fn) ?: return@firstNotNullOfOrNull null
-                if (def.accessFlags and AccessFlags.INTERFACE.value == 0) return@firstNotNullOfOrNull null
-                val r = insns[h].regList().last()
-                val w = (h - 1 downTo a + 1).firstOrNull { r in insns[it].regs().writes } ?: return@firstNotNullOfOrNull null
-                if (!newInstanceOf(w, null, r)) return@firstNotNullOfOrNull null
-                val t = insns[w].typeRef()
-                val ti = (w + 1 until h).firstOrNull {
-                    isInit(it) && insns[it].methodRef()!!.definingClass == t && insns[it].regList()[0] == r
-                } ?: return@firstNotNullOfOrNull null
-                Callback(h, w, ti, fn)
-            } ?: skip("click callback not found")
-
-            // Instructions between new-instance T and T.<init> that only build T's arguments go too.
-            val removed = sortedSetOf(cb.tInit)
-            for (i in cb.tInit - 1 downTo cb.newT + 1) {
-                val w = insns[i].regs().writes
-                val pure = insns[i].opcode.name.startsWith("move") || insns[i].opcode.name.startsWith("const") ||
-                    insns[i].opcode == Opcode.SGET_OBJECT || insns[i].opcode == Opcode.NEW_INSTANCE
-                if (pure && w.isNotEmpty() && w.none { readBeforeWrite(insns, i + 1, end, it, removed) }) removed += i
-            }
-            // The construction must be straight-line code that needs nothing the gate computed.
-            if ((a until end).any { insns[it].isBranch() }) skip("item construction has branches")
-            val gateWrites = (start until a).flatMap { insns[it].regs().writes }.toSet()
-            val kept = (a until end).filter { it !in removed && it != cb.newT }
-            fun touched(r: Int) = kept.any { r in insns[it].regs().reads || r in insns[it].regs().writes }
-            val needed = gateWrites.filter { readBeforeWrite(insns, a, end, it, removed + cb.newT) }
-            if (needed.isNotEmpty()) skip("item construction uses registers set by the gate: $needed")
-            fun deadAfter(r: Int) = !readBeforeWrite(insns, end, insns.size, r, emptySet(), stopAtBranch = true)
-            val temps = gateWrites.filter { it < 16 }.sortedByDescending { deadAfter(it) }
-            val x = temps.firstOrNull { !touched(it) } ?: skip("no free register")
-            val y = temps.firstOrNull { it != x && !readBeforeWrite(insns, a, end, it, removed + cb.newT) }
-                ?: skip("no free register")
-
-            val track = "Lspotify/collection/esperanto/proto/CollectionTrack;"
-            val meta = "Lcom/spotify/cosmos/util/proto/TrackMetadata;"
-            val metaGetter = classDefByOrNull(track)?.methods?.firstOrNull {
-                it.parameterTypes.isEmpty() && it.returnType == meta && it.accessFlags and AccessFlags.STATIC.value == 0
-            } ?: skip("CollectionTrack metadata getter not found")
-            val trackReg = "p" + ((if (method.accessFlags and AccessFlags.STATIC.value != 0) 0 else 1) +
-                method.parameterTypes.take(2).map { if (it.toString() == "J" || it.toString() == "D") 2 else 1 }.sum())
-
-            // Edits: prologue on the gate's first instruction (keeps its labels), then the callback.
-            val itemInsn = insns[a]
-            val endInsn = insns[end]
-            val newTInsn = insns[cb.newT]
-            val removedInsns = removed.map { insns[it] }
-            val code = """
-                invoke-virtual/range {$trackReg .. $trackReg}, $track->${metaGetter.name}()$meta
-                move-result-object v$x
-                invoke-virtual {v$x}, $meta->getLink()Ljava/lang/String;
-                move-result-object v$y
-                invoke-virtual {v$x}, $meta->getName()Ljava/lang/String;
-                move-result-object v$x
-                invoke-static {v$y, v$x}, $EXTENSION->menuFor(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;
-                move-result-object v$x
-                if-eqz v$x, :pitchmod_end
-                check-cast v$x, ${cb.type}
-                goto :pitchmod_item
-            """.trimIndent().lines()
-            method.replaceInstruction(start, code.first())
-            method.addInstructionsWithLabels(
-                start + 1, code.drop(1).joinToString("\n"),
-                ExternalLabel("pitchmod_end", endInsn), ExternalLabel("pitchmod_item", itemInsn),
-            )
-            for (insn in removedInsns.reversed()) method.removeInstruction(insns.indexOfFirst { it === insn })
-            val r = (newTInsn as OneRegisterInstruction).registerA
-            method.replaceInstruction(insns.indexOfFirst { it === newTInsn }, "move-object/from16 v$r, v$x")
-            Names["menuFn"] = cb.type
-            log.info("song menu: item ${itemType}, callback ${cb.type}, registers v$x v$y")
+            val item = SpeedItemFingerprint.methodOrNull ?: skip("speed item not found")
+            if (item.parameterTypes.getOrNull(2)?.toString() == TRACK) inlineItem(item) else outlinedItem(item)
         }
     }
+}
+
+private fun prologue(trackCall: String, x: Int) = """
+    $trackCall
+    move-result-object v$x
+    invoke-static {v$x}, $EXTENSION->menuFor(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v$x
+    if-eqz v$x, :pitchmod_end
+""".trimIndent().lines()
+
+private fun inlineItem(method: MutableMethod) {
+    val insns = method.instructions
+    val s = insns.indexOfFirst { it.string() == "track_playback_speed_control" }
+    val block = blockAround(insns, s)
+    val end = block.end
+    val cb = findCallback(insns, s)
+    val itemInit = (s until end).first { insns[it].isInit() }
+    val a = (itemInit downTo block.start).first { insns[it].isNewInstance(insns[itemInit].regList()[0]) }
+    if (a == block.start) skip("no gate before the item")
+
+    // Instructions between new-instance T and T.<init> that only build T's arguments go too.
+    val removed = sortedSetOf(cb.tInit)
+    for (i in cb.tInit - 1 downTo cb.newT + 1) {
+        val w = insns[i].regs().writes
+        val pure = insns[i].opcode.name.startsWith("move") || insns[i].opcode.name.startsWith("const") ||
+            insns[i].opcode == Opcode.SGET_OBJECT || insns[i].opcode == Opcode.NEW_INSTANCE
+        if (pure && w.isNotEmpty() && w.none { readBeforeWrite(insns, i + 1, end, it, removed) }) removed += i
+    }
+    // The item's code must be straight-line and need nothing the gate computed.
+    if ((a until end).any { insns[it].isBranch() }) skip("item construction has branches")
+    val gateWrites = (block.start until a).flatMap { insns[it].regs().writes }.toSet()
+    val ignore = removed + cb.newT
+    val needed = gateWrites.filter { readBeforeWrite(insns, a, end, it, ignore) }
+    if (needed.isNotEmpty()) skip("item construction uses registers set by the gate: $needed")
+    val kept = (a until end).filter { it !in ignore }
+    val x = gateTemps(insns, block, a, ignore).firstOrNull { r ->
+        kept.none { r in insns[it].regs().reads || r in insns[it].regs().writes }
+    } ?: skip("no free register")
+
+    val itemInsn = insns[a]
+    val endInsn = insns[end]
+    val newTInsn = insns[cb.newT]
+    val removedInsns = removed.map { insns[it] }
+    val code = prologue(trackParam(method), x) + listOf("check-cast v$x, ${cb.type}", "goto :pitchmod_item")
+    method.replaceInstruction(block.start, code.first())
+    method.addInstructionsWithLabels(
+        block.start + 1, code.drop(1).joinToString("\n"),
+        ExternalLabel("pitchmod_end", endInsn), ExternalLabel("pitchmod_item", itemInsn),
+    )
+    for (insn in removedInsns.reversed()) method.removeInstruction(insns.indexOfFirst { it === insn })
+    val r = (newTInsn as OneRegisterInstruction).registerA
+    method.replaceInstruction(insns.indexOfFirst { it === newTInsn }, "move-object/from16 v$r, v$x")
+    Names["menuFn"] = cb.type
+    log.info("song menu (inline): callback ${cb.type}, register v$x")
+}
+
+private fun outlinedItem(factory: MutableMethod) {
+    // The track menu: third parameter the track, calls the factory.
+    val fClass = factory.definingClass
+    val fName = factory.name
+    val fParams = factory.parameterTypes.map { it.toString() }
+    fun callsFactory(i: Instruction) = i.methodRef()?.let {
+        it.definingClass == fClass && it.name == fName && it.parameterTypes.map { p -> p.toString() } == fParams
+    } == true
+    val menu = Fingerprint(custom = { m, _ ->
+        m.parameterTypes.getOrNull(2)?.toString() == TRACK && m.implementation?.instructions?.any(::callsFactory) == true
+    }).methodOrNull ?: skip("track menu calling ${fClass}->$fName not found")
+    if (fParams.any { it.length == 1 }) skip("factory has primitive parameters")
+
+    // Factory: callback from the extension when one is pending, stock lambda otherwise.
+    val fi = factory.instructions
+    val fs = fi.indexOfFirst { it.string() == "track_playback_speed_control" }
+    val cb = findCallback(fi, fs)
+    val r = (fi[cb.newT] as OneRegisterInstruction).registerA
+    val spanWrites = (cb.newT + 1..cb.tInit).flatMap { fi[it].regs().writes }.toSet() - r
+    if (spanWrites.any { readBeforeWrite(fi, cb.tInit + 1, fi.size, it, emptySet()) })
+        skip("factory lambda arguments are used later")
+    if (r >= 256) skip("unexpected register v$r")
+
+    // Track menu: gate -> prologue, then the factory call with null arguments.
+    val insns = menu.instructions
+    val call = insns.indexOfFirst(::callsFactory)
+    val block = blockAround(insns, call)
+    if (call == block.start) skip("no gate before the item")
+    val isStatic = insns[call].opcode.name.startsWith("invoke-static")
+    val args = insns[call].regList().drop(if (isStatic) 0 else 1)
+    val gateWrites = (block.start until call).flatMap { insns[it].regs().writes }.toSet()
+    val needed = gateWrites.filter { it !in args && readBeforeWrite(insns, call, block.end, it, emptySet()) }
+    if (needed.isNotEmpty()) skip("factory call uses registers set by the gate: $needed")
+    if (args.any { it >= 256 }) skip("unexpected argument registers")
+    val x = gateTemps(insns, block, call, emptySet()).firstOrNull() ?: skip("no free register")
+    val trackCall = trackParam(menu)
+
+    // Edits, factory first (nothing in the menu depends on it unless it succeeds).
+    val tType = fi[cb.newT].typeRef()
+    factory.addInstruction(cb.tInit + 1, "check-cast v$r, ${cb.type}")
+    val have = fi[cb.tInit + 1]
+    factory.replaceInstruction(cb.newT, "invoke-static {}, $EXTENSION->pendingMenu()Ljava/lang/Object;")
+    factory.addInstructionsWithLabels(
+        cb.newT + 1, "move-result-object v$r\nif-nez v$r, :pitchmod_have\nnew-instance v$r, $tType",
+        ExternalLabel("pitchmod_have", have),
+    )
+
+    val callInsn = insns[call]
+    val endInsn = insns[block.end]
+    val code = prologue(trackCall, x) + args.map { if (it < 16) "const/4 v$it, 0x0" else "const/16 v$it, 0x0" } +
+        "goto :pitchmod_item"
+    menu.replaceInstruction(block.start, code.first())
+    menu.addInstructionsWithLabels(
+        block.start + 1, code.drop(1).joinToString("\n"),
+        ExternalLabel("pitchmod_end", endInsn), ExternalLabel("pitchmod_item", callInsn),
+    )
+    Names["menuFn"] = cb.type
+    log.info("song menu (outlined): factory $fClass->$fName, callback ${cb.type}, register v$x")
 }
 
 // endregion

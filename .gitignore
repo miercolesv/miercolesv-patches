@@ -3,3 +3,4 @@ build/
 local.properties
 morphe-signing.key
 *.mpp
+node_modules/

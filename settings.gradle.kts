@@ -1,9 +1,9 @@
-rootProject.name = "pitchmod-patches"
+rootProject.name = "miercolesv-patches"
 
 pluginManagement {
     // Local builds without GitHub Packages access can build the Morphe Gradle plugin from source:
     //   ./gradlew -PmorphePluginSource=/path/to/morphe-patches-gradle-plugin :patches:buildAndroid
-    // (and install morphe-patcher into ~/.m2, see README "Building the patches").
+    // (and install morphe-patcher into ~/.m2, see README "Building").
     val pluginSource = providers.gradleProperty("morphePluginSource").orNull
     if (pluginSource != null) includeBuild(pluginSource)
     repositories {

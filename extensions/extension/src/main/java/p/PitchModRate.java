@@ -197,8 +197,13 @@ public final class PitchModRate {
             int mask = 2 | 16 | 64 | 256 | 512 | 2048 | 4096 | 16384 | 65536;
             vne1 row = new vne1("pitchmodSongSpeed", null, title, null, null, null, null, null,
                     group, null, action, null, mask);
-            qq91[] out = java.util.Arrays.copyOf(rows, rows.length + 1);
+            // Temporary: stem separation benchmark (StemBench), same action row type.
+            StemBench bench = new StemBench();
+            vne1 benchRow = new vne1("pitchmodStemBench", null, "Stem separation test", null, null, null, null,
+                    null, group, null, new b6q0(new u5q0(0x1f, false), new x5q0(false, bench, bench)), null, mask);
+            qq91[] out = java.util.Arrays.copyOf(rows, rows.length + 2);
             out[rows.length] = row;
+            out[rows.length + 1] = benchRow;
             Log.d("PitchMod", "settings row added (" + title + ")");
             return out;
         } catch (Throwable t) {

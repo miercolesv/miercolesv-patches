@@ -20,6 +20,18 @@ patched code and both native libraries are identical.
    original app, so `libpmshim.so` is missing: the Settings row then reads "Song speed:
    inactive" and logcat shows `libpmshim not loaded`.
 
+## Stem separation test (1.1.0, temporary)
+
+Settings > Playback > "Stem separation test" times every `.onnx` model in
+`Android/data/com.spotify.music/files/pitchmod/` with ONNX Runtime (CPU 4 threads, CPU all
+cores, XNNPACK, NNAPI) and shows the real-time factor (processing / audio time; live needs
+about 0.6 or less). Input is noise, so only the speed is measured. Example model:
+htdemucs `htdemucs_fp16weights.onnx` (166 MB, MIT) from huggingface.co/StemSplitio/htdemucs-onnx:
+
+```
+adb push htdemucs_fp16weights.onnx /sdcard/Android/data/com.spotify.music/files/pitchmod/
+```
+
 ## How it is built
 
 - `patches/` — Kotlin patches. Code is found by content (strings, signatures, the shape of

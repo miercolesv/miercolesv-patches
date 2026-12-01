@@ -40,11 +40,14 @@ internal val nativeShimPatch = patch {
         if (!orbit.exists()) throw PatchException("$LIB_DIR/liborbit-jni-spotify.so not found (arm64 APK needed)", null)
         orbit.writeBytes(ElfHook.hook(orbit.readBytes()))
 
-        val shim = resourceFile("$LIB_DIR/libpmshim.so", copy = false)
-        shim.parentFile.mkdirs()
-        val bundled = ElfHook::class.java.getResourceAsStream("/pitchmod/arm64-v8a/libpmshim.so")
-            ?: throw PatchException("libpmshim.so missing from the patches file", null)
-        bundled.use { input -> shim.outputStream().use { input.copyTo(it) } }
+        // libpmshim.so: speed and vocals. ONNX Runtime: stem separation (loaded by the extension).
+        for (lib in listOf("libpmshim.so", "libonnxruntime.so", "libonnxruntime4j_jni.so")) {
+            val out = resourceFile("$LIB_DIR/$lib", copy = false)
+            out.parentFile.mkdirs()
+            val bundled = ElfHook::class.java.getResourceAsStream("/pitchmod/arm64-v8a/$lib")
+                ?: throw PatchException("$lib missing from the patches file", null)
+            bundled.use { input -> out.outputStream().use { input.copyTo(it) } }
+        }
     }
 }
 

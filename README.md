@@ -11,11 +11,11 @@ Or add `https://github.com/miercolesv/miercolesv-patches` as a patches source in
 ## Patches
 
 <!-- PATCHES_START -->
-> **[v1.1.0](https://github.com/miercolesv/miercolesv-patches/releases/tag/v1.1.0)**&nbsp;&nbsp;&middot;&nbsp;&nbsp;`main`&nbsp;&nbsp;&middot;&nbsp;&nbsp;**1 patch** across **1 app**&nbsp;&nbsp;&middot;&nbsp;&nbsp;[Full details](PATCHES.md)
+> **[v1.1.1](https://github.com/miercolesv/miercolesv-patches/releases/tag/v1.1.1)**&nbsp;&nbsp;&middot;&nbsp;&nbsp;`main`&nbsp;&nbsp;&middot;&nbsp;&nbsp;**1 patch** across **1 app**&nbsp;&nbsp;&middot;&nbsp;&nbsp;[Full details](PATCHES.md)
 
 | # | App | Patches | Version | Package |
 |---|---|---|---|---|
-| 1 | [**Spotify**](PATCHES.md#spotify-comspotifymusic) | 1 | `9.2.2.2593` | [`com.spotify.music`](https://play.google.com/store/apps/details?id=com.spotify.music) |
+| 1 | [**Spotify**](PATCHES.md#spotify-comspotifymusic) | 1 | `9.2.4.2659`, `9.2.2.2593` | [`com.spotify.music`](https://play.google.com/store/apps/details?id=com.spotify.music) |
 <!-- PATCHES_END -->
 
 ### Spotify: Vinyl speed and vocals

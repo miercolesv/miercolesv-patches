@@ -1,12 +1,12 @@
 # Patches
 
-> Generated from `patches-list.json` — **v1.1.0** (`main`) · **1 patch** across **1 app** · back to [README](README.md)
+> Generated from `patches-list.json` — **v1.1.1** (`main`) · **1 patch** across **1 app** · back to [README](README.md)
 
 ---
 
 ## Spotify (com.spotify.music)
 
-**Supported versions:** `9.2.2.2593`
+**Supported versions:** `9.2.4.2659` `9.2.2.2593`
 
 | Patch | Details |
 |---|---|

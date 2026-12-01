@@ -1,3 +1,9 @@
+## [1.1.1](https://github.com/miercolesv/miercolesv-patches/compare/v1.1.0...v1.1.1) (2026-12-01)
+
+### Bug fixes
+
+* find the song menu item when Spotify builds it in a separate factory (9.2.4) ([d17d0c2](https://github.com/miercolesv/miercolesv-patches/commit/d17d0c2c7ddc609183676842ab76cc58aa26c90f))
+
 ## [1.1.0](https://github.com/miercolesv/miercolesv-patches/compare/v1.0.0...v1.1.0) (2026-12-01)
 
 ### New features

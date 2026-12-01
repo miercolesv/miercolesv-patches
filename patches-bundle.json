@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-01T22:16:58",
-  "description": "## 1.0.0 (2026-12-01)\n\n### New features\n\n* Spotify vinyl speed and vocals patch ([181dd5c](https://github.com/miercolesv/miercolesv-patches/commit/181dd5c58f63e549549e5f5f3b88592da631be10))",
-  "download_url": "https://github.com/miercolesv/miercolesv-patches/releases/download/v1.0.0/patches-1.0.0.mpp",
+  "created_at": "2026-12-01T22:47:26",
+  "description": "## [1.1.0](https://github.com/miercolesv/miercolesv-patches/compare/v1.0.0...v1.1.0) (2026-12-01)\n\n### New features\n\n* find Spotify code and native hooks per build, remove stem separation test ([6269f47](https://github.com/miercolesv/miercolesv-patches/commit/6269f4767e15f6a448fa15da7acfefce7a380208))",
+  "download_url": "https://github.com/miercolesv/miercolesv-patches/releases/download/v1.1.0/patches-1.1.0.mpp",
   "signature_download_url": "",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "public_key": "MVZps67OTsmgj9XyjqbdQITmwFxwJPUfbe9/ufTk+Tg="
 }
